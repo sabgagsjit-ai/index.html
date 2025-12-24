@@ -35,16 +35,18 @@ export default function Home() {
   useEffect(() => {
     const fetchRecentBypasses = async () => {
       try {
-        const response = await fetch("/api/recentBypasses")
+        const response = await fetch("/api/recent-bypasses")
         const data = await response.json()
         setRecentBypasses(data)
-        console.log("[v0] Recent bypasses fetched:", data)
       } catch (error) {
-        console.error("[v0] Failed to fetch recent bypasses:", error)
+        console.error("Failed to fetch recent bypasses:", error)
       }
     }
 
     fetchRecentBypasses()
+    const interval = setInterval(fetchRecentBypasses, 40 * 60 * 1000)
+
+    return () => clearInterval(interval)
   }, [])
 
   useEffect(() => {
