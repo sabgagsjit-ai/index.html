@@ -8,7 +8,7 @@ const _geist = Geist({ subsets: ["latin"] })
 const _geistMono = Geist_Mono({ subsets: ["latin"] })
 
 export const metadata: Metadata = {
-  title: "Roblox Age Bypasser",
+  title: "Vextizege X Bypasser",
   description: "Secure and efficient age verification bypass",
   generator: "v0.app",
   icons: {
